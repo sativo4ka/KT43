@@ -4,126 +4,138 @@
     {
         static async Task Main(string[] args)
         {
+            Console.WriteLine("Синхронное освобождение");
+            using (var connection = new DatabaseConnection())
             {
-                Console.WriteLine("Синхронное освобождение");
-
-                using (new DatabaseConnection())
-                {
-                    Console.WriteLine("Работаем с базой данных");
-                }
-
-                Console.WriteLine();
-
-                Console.WriteLine("Асинхронное освобождение");
-
-                await using (new DatabaseConnection())
-                {
-                    Console.WriteLine("Работаем с базой данных");
-                }
-
-                Console.WriteLine();
-
-                Console.WriteLine("Проверка финилизатора");
-
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-
-                Console.WriteLine("Проверка завершена");
-
-                Console.WriteLine();
-
-                Console.WriteLine("Эксперимент без Dispose");
-
-                CreateConnectionWithoutDispose();
-
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-
-                Console.WriteLine("Эксперимент завершен");
+                connection.Execute("SELECT * FROM Users");
             }
 
-            static void CreateConnectionWithoutDispose()
+            Console.WriteLine();
+
+            Console.WriteLine("Асинхронное освобождение");
+            await using (var connection = new DatabaseConnection())
             {
-                DatabaseConnection connection = new DatabaseConnection();
+                connection.Execute("UPDATE Orders SET Paid = 1");
             }
+
+            Console.WriteLine();
+
+            Console.WriteLine("Проверка финализатора");
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Console.WriteLine("Проверка завершена");
+
+            Console.WriteLine();
+
+            Console.WriteLine("Эксперимент без Dispose");
+            CreateConnectionWithoutDispose();
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Console.WriteLine("Эксперимент завершен");
         }
 
-        class DatabaseConnection : IDisposable, IAsyncDisposable
+        private static void CreateConnectionWithoutDispose()
         {
-            private List<string> logs = new List<string>();
+            var connection = new DatabaseConnection();
+            connection.Execute("SELECT 1");
+        }
+    }
 
-            private int connectionId;
+    internal class DatabaseConnection : IDisposable, IAsyncDisposable
+    {
+        private readonly List<string> _logs = new List<string>();
+        private int _connectionId;
+        private bool _disposed;
 
-            private bool disposed = false;
+        public int ConnectionId => _connectionId;
+        public bool IsDisposed => _disposed;
 
-            public DatabaseConnection()
+        public DatabaseConnection()
+        {
+            _connectionId = Random.Shared.Next(1000, 9999);
+            AddLog("Подключение к базе данных");
+            Console.WriteLine($"Создано соединение №{_connectionId}");
+        }
+
+        public void Execute(string commandText)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            AddLog($"Выполнена команда: {commandText}");
+            Console.WriteLine($"[Соединение №{_connectionId}] {commandText}");
+        }
+
+        private void AddLog(string message)
+        {
+            _logs.Add(message);
+        }
+
+        private void ReleaseManagedResources()
+        {
+            Console.WriteLine("Освобождение управляемых ресурсов");
+            foreach (string log in _logs)
             {
-                connectionId = new Random().Next(1000, 9999);
+                Console.WriteLine($"Лог: {log}");
+            }
+            _logs.Clear();
+        }
 
-                Console.WriteLine($"Создано соединение №{connectionId}");
+        private void ReleaseNativeResource()
+        {
+            Console.WriteLine($"Закрытие нативного ресурса №{_connectionId}");
+            _connectionId = 0;
+        }
 
-                logs.Add("Подключение к базе данных");
+        protected virtual void Dispose(bool disposing)
+        {
+            if (_disposed)
+            {
+                return;
             }
 
-            protected virtual void Dispose(bool disposing)
+            if (disposing)
             {
-                if (!disposed)
-                {
-                    if (disposing)
-                    {
-                        Console.WriteLine("Освобождение управляемых ресурсов");
-
-                        foreach (string log in logs)
-                        {
-                            Console.WriteLine($"Лог: {log}");
-                        }
-
-                        logs.Clear();
-                    }
-
-                    Console.WriteLine($"Закрытие нативного ресурса №{connectionId}");
-
-                    connectionId = 0;
-
-                    disposed = true;
-                }
+                ReleaseManagedResources();
             }
 
-            public void Dispose()
-            {
-                Dispose(true);
+            ReleaseNativeResource();
+            _disposed = true;
+        }
 
-                GC.SuppressFinalize(this);
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+            Console.WriteLine("Выполнен Dispose()");
+        }
 
-                Console.WriteLine("Выполнен Dispose()");
-            }
+        protected virtual async ValueTask DisposeAsyncCore()
+        {
+            Console.WriteLine("Начато асинхронное освобождение ресурсов");
+            await Task.Delay(10);
+            ReleaseManagedResources();
+            Console.WriteLine("DisposeAsyncCore выполнен");
+        }
 
-            protected virtual async ValueTask DisposeAsyncCore()
-            {
-                Console.WriteLine("Начато асинхронное освобождение ресурсов");
-
-                await Task.Delay(10);
-
-                Console.WriteLine("DisposeAsyncCore выполнен");
-            }
-
-            public async ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
+        {
+            if (!_disposed)
             {
                 await DisposeAsyncCore();
-
                 Dispose(false);
-
-                GC.SuppressFinalize(this);
-
-                Console.WriteLine("Выполнен DisposeAsync()");
+                _disposed = true;
             }
 
-            ~DatabaseConnection()
-            {
-                Console.WriteLine("Вызван финализатор");
+            GC.SuppressFinalize(this);
+            Console.WriteLine("Выполнен DisposeAsync()");
+        }
 
-                Dispose(false);
-            }
+        ~DatabaseConnection()
+        {
+            Console.WriteLine("Вызван финализатор");
+            Dispose(false);
         }
     }
 }
